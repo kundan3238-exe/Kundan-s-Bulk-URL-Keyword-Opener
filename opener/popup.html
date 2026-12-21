@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Kundan's Bulk URL/Keyword Opener</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+<div class="app">
+
+  <header class="top">
+    <div class="brand">
+      <img src="icons/icon48.png" width="34" height="34" alt="">
+      <div class="brand-text">
+        <h1>Kundan's Bulk URL/Keyword Opener</h1>
+        <p>Paste once. Each entry gets exactly one tab.</p>
+      </div>
+    </div>
+    <button id="expandBtn" class="icon-btn" title="Open in a full tab" aria-label="Open in a full tab">
+      <svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><path d="M9.5 2H14v4.5M14 2 8.5 7.5M7 3H3.5A1.5 1.5 0 0 0 2 4.5v8A1.5 1.5 0 0 0 3.5 14h8a1.5 1.5 0 0 0 1.5-1.5V9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    </button>
+  </header>
+
+  <p id="dupHint" class="hint dup-hint"></p>
+
+  <!-- 1 · Input (fixed height; scrolls inside) -->
+  <section class="panel">
+    <label for="input" class="sr">URLs and keywords, one per line</label>
+    <textarea id="input" spellcheck="false" wrap="soft" autofocus
+      placeholder="Paste URLs and keywords here, one per line.&#10;&#10;github.com&#10;https://news.ycombinator.com&#10;dentist in nagpur&#10;root canal treatment nagpur"></textarea>
+    <div class="row between foot">
+      <span id="inputHint" class="hint">0 entries</span>
+      <div class="row">
+        <label class="switch" id="dupSwitch">
+          <input type="checkbox" id="allowDup" role="switch" aria-describedby="dupHint">
+          <span class="track" aria-hidden="true"><i></i></span>
+          <span class="sw-text">Allow Duplicates</span>
+        </label>
+      </div>
+    </div>
+    <button id="openBtn" class="btn primary wide" style="margin-top: 10px;" disabled>Open Unique Entries</button>
+  </section>
+  <div id="progressLine" class="progress-line" hidden></div>
+  <div id="statusLine" class="status" style="color: var(--ok)"></div>
+
+  <!-- Detection Stats -->
+  <section class="panel">
+    <div id="detStats" class="tiles"></div>
+  </section>
+
+  <p id="notice" class="notice" role="status" hidden></p>
+
+  <details class="settings">
+    <summary>Speed &amp; safety settings</summary>
+    <div class="grid">
+      <label>Delay between tabs (ms)<input id="setDelay" type="number" min="0" max="10000" step="50"></label>
+      <label>Max wait for page check (ms)<input id="setWait" type="number" min="0" max="5000" step="100"></label>
+      <label>Tabs per batch<input id="setBatch" type="number" min="1" max="50" step="1"></label>
+      <label>Pause between batches (s)<input id="setPause" type="number" min="0" max="60" step="1"></label>
+    </div>
+  </details>
+
+
+
+
+  <!-- 6 · Report -->
+  <section class="panel">
+    <div class="row between">
+      <h2>Duplicate &amp; invalid report</h2>
+      <span id="reportCount" class="hint"></span>
+    </div>
+    <pre id="csvPreview" class="csv" tabindex="0" aria-label="Report preview (tab separated)"></pre>
+    <p id="reportEmpty" class="hint" hidden>No duplicates or invalid URLs found. The report is empty.</p>
+    <div class="row two">
+      <button id="copyBtn" class="btn" disabled>Copy Report</button>
+      <button id="downloadBtn" class="btn" disabled>Download CSV</button>
+    </div>
+    <p class="hint">Copy Report is tab-separated for pasting into Google Sheets or Excel. Download CSV is comma-separated.</p>
+  </section>
+
+  <!-- 7 · Entries -->
+  <section class="panel">
+    <div class="row between">
+      <h2>Entries</h2>
+      <select id="filter" aria-label="Filter entries">
+        <option value="unique">To open</option>
+        <option value="attention">Needs attention</option>
+        <option value="duplicates">Duplicates detected</option>
+        <option value="invalid">Invalid</option>
+      </select>
+    </div>
+    <ul id="detailList" class="list"></ul>
+    <p id="detailNote" class="hint"></p>
+  </section>
+
+</div>
+<div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+<script type="module" src="popup.js"></script>
+</body>
+</html>
