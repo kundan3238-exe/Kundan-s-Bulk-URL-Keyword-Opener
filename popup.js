@@ -2,22 +2,14 @@
 import { analyze, hashText, buildOpenList } from './src/dedupe.js';
 import { buildReportCsv, buildReportRows, buildReportTsv, toTsv } from './src/report.js';
 import { runStats, isActive, retryableCount } from './src/stats.js';
-import { DEFAULT_SETTINGS, CONFIRM_ABOVE } from './src/constants.js';
+import { DEFAULT_SETTINGS, SETTINGS_VERSION, CONFIRM_ABOVE } from './src/constants.js';
 import {
   DET_TILES, buildTiles, setTiles, setLabel, detailRows, describeRun, el,
 } from './src/ui.js';
 
 const $ = (id) => document.getElementById(id);
-try {
-  const IS_TAB = new URLSearchParams(location.search).has('tab');
-  if (IS_TAB) {
-    document.documentElement.classList.add('tab');
-    const expandBtn = $('expandBtn');
-    if (expandBtn) expandBtn.hidden = true;
-  }
-} catch (e) {
-  console.error('Error setting up tab:', e);
-}
+const IS_TAB = new URLSearchParams(location.search).has('tab');
+if (IS_TAB) { document.documentElement.classList.add('tab'); $('expandBtn').hidden = true; }
 
 const S = {
   analysis: null,
@@ -58,8 +50,7 @@ function toast(msg) {
 let draftTimer;
 function saveDraft() { chrome.storage.local.set({ draft: $('input').value }); }
 
-async function runAnalysis({ force = false } = {}) {
-  $('inputHint').textContent = 'Analyzing...';
+async function runAnalysis() {
   if (isActive(S.run)) return;
   const text = $('input').value;
   S.notice = null;
@@ -68,13 +59,9 @@ async function runAnalysis({ force = false } = {}) {
     S.analysis = null;
     S.analysisText = '';
     await chrome.storage.local.remove('analysis');
-    if (force) S.notice = { text: 'Nothing to analyze. Paste some URLs or keywords first.', kind: 'error' };
     return render();
   }
-  if (text === S.analysisText && S.analysis) {            // unchanged: keep the same batch identity
-    if (force) toast('Analysis is already up to date.');
-    return render();
-  }
+  if (text === S.analysisText && S.analysis) return render();   // unchanged: keep the same batch identity
   S.analysis = analyze(text);
   S.analysisText = text;
   await chrome.storage.local.set({ analysis: S.analysis, draft: text });
@@ -113,48 +100,56 @@ function draw() {
   $('allowDup').checked = allow;
   $('allowDup').disabled = active;
   $('dupSwitch').classList.toggle('locked', active);
-  $('dupHint').textContent = (active ? 'Locked while a run is in progress. ' : '') + (allow
-    ? 'Every valid occurrence opens, in the original order. Duplicates are still recorded in the report.'
-    : 'Duplicates are skipped and recorded in the report. Only unique valid entries open.');
-
+  $('dupState').textContent = allow ? 'ON' : 'OFF';
   // detection stats follow the selected mode
   const t = a?.totals;
-  const tMerged = t ? {
-    ...t,
-    duplicateUrls: t.duplicateUrls + t.duplicateKeywords,
-  } : null;
-  setTiles(detTiles, tMerged);
-  setLabel(detTiles, 'duplicateUrls', 'Duplicates');
+  setTiles(detTiles, t ? { ...t, toOpen: allow ? t.validOccurrences : t.uniqueValid } : null);
+  setLabel(detTiles, 'duplicateUrls', allow ? 'Duplicate URLs · will open' : 'Duplicate URLs · skipped');
+  setLabel(detTiles, 'duplicateKeywords', allow ? 'Duplicate keywords · will open' : 'Duplicate keywords · skipped');
+  setLabel(detTiles, 'toOpen', allow ? 'Will open (all valid)' : 'Will open (unique)');
 
   // open / pause / cancel / retry
   const alreadyDone = Boolean(a && S.run && S.run.analysisId === a.id);
   const n = t ? (allow ? t.validOccurrences : t.uniqueValid) : 0;
-  const canOpen = Boolean(n > 0 && !active && !alreadyDone && !S.starting);
+  const stale = $('input').value !== S.analysisText;                   // typed/pasted but not analysed yet
+  const hasText = $('input').value.trim() !== '';
+  const canOpen = Boolean(!active && !alreadyDone && !S.starting && (stale ? hasText : n > 0));
   $('openBtn').disabled = !canOpen;
-
-  if (active || S.starting) {
-    $('openBtn').textContent = 'Opening…';
-  } else if (alreadyDone) {
-    $('openBtn').textContent = 'Already opened · edit the input for a new batch';
-  } else if (n > 0) {
-    const kwCount = a.totals.uniqueKeywords;
-    const urlCount = a.totals.uniqueUrls;
-    let label = 'Open';
-    if (kwCount > 0 && urlCount > 0) label = `Open ${kwCount} keywords & ${urlCount} URLs`;
-    else if (kwCount > 0) label = `Open ${kwCount} keywords`;
-    else if (urlCount > 0) label = `Open ${urlCount} URLs`;
-    else label = `Open ${n} entries`;
-    $('openBtn').textContent = label;
-  } else {
-    $('openBtn').textContent = 'Open Unique Entries';
-  }
+  $('openBtn').textContent = active || S.starting ? 'Opening…'
+    : alreadyDone ? 'Already opened · edit the input for a new batch'
+    : n ? (allow ? `Open All Entries (${n})` : `Open Unique Entries (${n})`) : 'Open Unique Entries';
 
   const status = S.run?.status;
+  $('pauseBtn').textContent = status === 'paused' ? 'Resume' : 'Pause';
+  $('pauseBtn').disabled = !(status === 'running' || status === 'paused');
+  $('cancelBtn').disabled = !active;
+  $('retryBtn').hidden = !(status === 'done' && retryableCount(S.run) > 0);
   for (const id of ['setDelay', 'setWait', 'setBatch', 'setPause']) $(id).disabled = active;
 
-  $('statusLine').textContent = describeRun(a, S.run, allow);
-  $('statusLine').style.color = (S.run?.status === 'done') ? 'var(--ok)' : 'var(--muted)';
-  $('progressLine').hidden = !isActive(S.run);
+  // progress + status
+  const pct = S.run && stats.total ? Math.round((stats.processed / stats.total) * 100) : 0;
+  $('barFill').style.width = pct + '%';
+  $('bar').setAttribute('aria-valuenow', String(pct));
+  $('bar').classList.toggle('done', status === 'done');
+  $('bar').classList.toggle('paused', status === 'paused' || status === 'waiting_verification');
+  $('statusLine').hidden = !S.run;                    // nothing to say until a run exists
+  $('statusLine').textContent = S.run ? describeRun(a, S.run, allow) : '';
+
+  // CAPTCHA / verification card (manual confirmation, never assumed solved)
+  const verifying = Boolean(S.run) && S.run.messageKind === 'verification' &&
+    (status === 'waiting_verification' || S.run.items.some((i) => i.verifyActive));
+  $('verifyCard').hidden = !verifying;
+  if (verifying) {
+    $('verifyText').textContent = S.run.message;
+    $('verifyHint').hidden = !S.forceHint;
+    $('verifyHint').textContent = 'That tab still looks like a verification page. If you have completed it, click again to resume anyway.';
+    $('resumeBtn').textContent = S.forceHint ? 'Resume anyway' : 'Resume Processing';
+    $('resumeBtn').disabled = status !== 'waiting_verification';
+    $('showTabBtn').hidden = !S.run.items.some((i) => i.verifyActive);
+  } else { S.forceHint = false; }
+  const other = S.run?.message && S.run.messageKind !== 'verification' ? S.run.message : '';
+  $('alertBox').hidden = !other;
+  $('alertBox').textContent = other;
 
   // report (tab-separated preview = exactly what "Copy Report" copies)
   const rows = a ? buildReportRows(a) : [];
@@ -192,29 +187,89 @@ function emptyRow(filter, hasAnalysis) {
 
 /* ───────────── events ───────────── */
 
-$('input').addEventListener('input', () => {
-  clearTimeout(draftTimer);
-  draftTimer = setTimeout(() => { saveDraft(); runAnalysis(); }, 250);
-});
-$('input').addEventListener('change', () => {
-  saveDraft(); runAnalysis();
-});
-$('input').addEventListener('keydown', (e) => {
-  if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); clearTimeout(draftTimer); runAnalysis({ force: true }); }
-});
+// Analysis is automatic: instantly after a paste, and a moment after typing stops.
+const analyseNow = () => { clearTimeout(draftTimer); saveDraft(); return runAnalysis(); };
+$('input').addEventListener('input', () => { clearTimeout(draftTimer); draftTimer = setTimeout(analyseNow, 120); render(); });
+$('input').addEventListener('paste', () => setTimeout(analyseNow, 0));
 $('filter').addEventListener('change', render);
 
 $('openBtn').addEventListener('click', async () => {
-  console.log('DEBUG: openBtn clicked', S.starting, isActive(S.run), !S.analysis);
-  if (S.starting || isActive(S.run) || !S.analysis) return;
+  if (S.starting || isActive(S.run)) return;
+  await analyseNow();                                     // never open from a stale analysis
+  if (!S.analysis || !(currentMode() ? S.analysis.totals.validOccurrences : S.analysis.totals.uniqueValid)) {
+    S.notice = { text: 'There are no valid entries to open.', kind: 'error' };
+    return render();
+  }
   const n = currentMode() ? S.analysis.totals.validOccurrences : S.analysis.totals.uniqueValid;
   if (n > CONFIRM_ABOVE && !confirm(`Open ${n} tabs? Opening many tabs can slow Chrome down.`)) return;
   S.starting = true;
   render();
-  const res = await send('START', { analysisId: S.analysis.id, settings: readSettings(), allowDuplicates: currentMode() });
+  // Pin the run to THIS window so tabs never jump to another window (e.g. out of Incognito).
+  let windowId;
+  try { windowId = (await chrome.windows.getCurrent()).id; } catch { /* fall back to Chrome's default */ }
+  const res = await send('START', { analysisId: S.analysis.id, settings: readSettings(), allowDuplicates: currentMode(), windowId });
   if (!res.ok) { S.starting = false; S.notice = { text: res.error, kind: 'error' }; render(); }
 });
 
+$('pauseBtn').addEventListener('click', async () => {
+  const status = S.run?.status;
+  const res = await send(status === 'running' ? 'PAUSE' : status === 'paused' ? 'RESUME' : 'NOOP');
+  if (!res.ok && status) toast(res.error);
+});
+
+// Manual confirmation after a CAPTCHA: we never assume it was solved.
+$('resumeBtn').addEventListener('click', async () => {
+  $('resumeBtn').disabled = true;
+  const res = await send('RESUME', { force: S.forceHint });
+  if (res.stillBlocked) { S.forceHint = true; render(); }
+  else if (!res.ok) toast(res.error);
+  else S.forceHint = false;
+  $('resumeBtn').disabled = false;
+});
+
+$('cancelBtn').addEventListener('click', async () => {
+  const res = await send('CANCEL');
+  if (!res.ok) toast(res.error);
+});
+
+$('retryBtn').addEventListener('click', async () => {
+  const res = await send('RETRY_FAILED');
+  toast(res.ok ? `Retrying ${res.count} failed ${res.count === 1 ? 'tab' : 'tabs'}…` : res.error);
+});
+
+$('showTabBtn').addEventListener('click', async () => {
+  const res = await send('FOCUS_VERIFY');
+  if (!res.ok) toast(res.error);
+});
+
+function wipeUi() {
+  clearTimeout(draftTimer);
+  $('input').value = '';
+  S.analysis = null; S.analysisText = ''; S.run = null; S.notice = null; S.starting = false; S.forceHint = false;
+}
+
+// Clear All: input, report and progress. Saved settings stay.
+$('clearBtn').addEventListener('click', async () => {
+  if (isActive(S.run) && !confirm('Cancel the current run and clear everything?')) return;
+  await send('RESET');
+  wipeUi();
+  await chrome.storage.local.remove(['analysis', 'draft']);
+  render();
+  $('input').focus();
+});
+
+// Reset: factory reset. Wipes ALL extension data, including saved settings.
+$('factoryBtn').addEventListener('click', async () => {
+  if (!confirm('Reset the extension?\n\nThis stops any run and erases the input, report, progress and all saved settings. It cannot be undone. Tabs already opened stay open.')) return;
+  const res = await send('RESET_ALL');
+  if (!res.ok) return toast(res.error);
+  wipeUi();
+  S.settings = { ...DEFAULT_SETTINGS };
+  writeSettings(S.settings);
+  render();
+  toast('Extension reset to factory defaults.');
+  $('input').focus();
+});
 
 $('downloadBtn').addEventListener('click', () => {
   if (!S.analysis) return;
@@ -292,23 +347,16 @@ chrome.storage.onChanged.addListener((changes, area) => {
 
 /* ───────────── init ───────────── */
 
-(function init() {
-  chrome.storage.local.get(null, async (items) => {
-    try {
-      if (chrome.runtime.lastError) throw new Error(chrome.runtime.lastError.message);
-      const { draft = '', analysis = null, run = null, settings } = items;
-      S.settings = { ...DEFAULT_SETTINGS, ...(settings || {}) };
-      writeSettings(S.settings);
-      $('input').value = draft;
-      S.run = run;
-      if (analysis && draft && analysis.textHash === hashText(draft)) { S.analysis = analysis; S.analysisText = draft; }
-      else if (draft.trim()) { await runAnalysis(); }
-      render();
-      if (run) send('SYNC');
-    } catch (e) {
-      console.error('init failed:', e);
-      const notice = $('notice');
-      if (notice) { notice.textContent = 'Extension failed to initialize: ' + e.message; notice.hidden = false; }
-    }
-  });
+(async function init() {
+  const { draft = '', analysis = null, run = null, settings } = await chrome.storage.local.get();
+  // Settings saved by an older version carried slower pacing: keep only the duplicate preference from them.
+  const saved = settings && settings.v === SETTINGS_VERSION ? settings : { allowDuplicates: Boolean(settings?.allowDuplicates) };
+  S.settings = { ...DEFAULT_SETTINGS, ...saved };
+  writeSettings(S.settings);
+  $('input').value = draft;
+  S.run = run;
+  if (analysis && draft && analysis.textHash === hashText(draft)) { S.analysis = analysis; S.analysisText = draft; }
+  else if (draft.trim()) { await runAnalysis(); }
+  render();
+  if (run) send('SYNC');                                   // refresh tab states after reopening
 })();

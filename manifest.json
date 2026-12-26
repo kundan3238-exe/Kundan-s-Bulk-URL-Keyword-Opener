@@ -3,7 +3,7 @@
   "name": "Kundan's Bulk URL/Keyword Opener",
   "version": "3.0.0",
   "description": "Paste URLs and keywords. Opens one tab per entry, detects duplicates and invalid URLs, pauses for CAPTCHA checks and exports a report.",
-  "permissions": ["storage", "tabs", "tabGroups", "notifications", "windows"],
+  "permissions": ["storage", "tabs", "notifications"],
   "action": {
     "default_popup": "popup.html",
     "default_title": "Kundan's Bulk URL/Keyword Opener",

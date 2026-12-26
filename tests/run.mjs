@@ -150,12 +150,16 @@ test('verification detector: known pages yes, ordinary pages no', () => {
 
 /* ───────────── engine tests (I–L) ───────────── */
 
+let previousEngine = null;
 async function freshEngine(opts, prestore) {
+  // Shut the previous test's engine down first: its timers would otherwise act on this test's mock.
+  if (previousEngine && previousEngine.handle) { try { await previousEngine.handle({ type: 'RESET_ALL' }); } catch { /* ignore */ } }
   const m = makeChrome(opts);
   if (prestore) Object.assign(m.store, prestore);
   globalThis.chrome = m.chrome;
   const engine = await import(`../src/engine.js?${Math.random()}`);
   await engine.ready;
+  previousEngine = engine;
   return { engine, ...m };
 }
 const FAST = { delayMs: 0, checkWaitMs: 0, batchSize: 3, batchPauseMs: 0, group: true };
@@ -180,7 +184,6 @@ test('opens one tab per unique entry: URLs directly, keywords via Google', async
   ]);
   const s = runStats(run(store));
   assert.deepEqual([s.total, s.created, s.createFailed, s.remaining], [3, 3, 0, 0]);
-  assert.equal(calls.groups.length, 1);
 });
 
 test('I. tab creation failures are recorded; one manual retry only; never infinite', async () => {
@@ -320,7 +323,7 @@ test('L. popup closed/reopened: state persists; worker restart resumes without d
 });
 
 test('L2. an item caught mid-creation by a worker restart is never silently re-opened', async () => {
-  const snapshot = (await freshEngine()).store;
+  const snapshot = {};
   const analysis = analyze('https://a.com\nhttps://b.com');
   snapshot.analysis = analysis;
   snapshot.runList = [{ type: 'url', label: 'https://a.com', url: 'https://a.com/', line: 1 }, { type: 'url', label: 'https://b.com', url: 'https://b.com/', line: 2 }];
@@ -443,7 +446,7 @@ test('CAPTCHA resume: continues from first unprocessed entry, same order, nothin
   await until(() => statusIs(store, 'waiting_verification'));
   assert.equal(run(store).messageKind, 'verification');
   assert.match(run(store).message, /^Automation has been paused\. Please switch to the verification tab/);
-  assert.match(run(store).message, /Processing will resume from where it stopped\.$/);
+  assert.match(run(store).message, /Processing resumes automatically as soon as it is solved\.$/);
   assert.match(calls.notifications[0].title, /CAPTCHA \/ Verification Detected/);
   const frozen = calls.created.length;
   const snapshot = run(store).items.map((i) => [i.status, i.tabId]);
@@ -507,7 +510,100 @@ test('very long URLs (5,000+ chars) are preserved exactly and never truncated', 
   assert.equal(buildReportRows(a)[0][0], long);
 });
 
+/* ───────────── v4: window pinning, automatic CAPTCHA resume, factory reset, no tab groups ───────────── */
+
+test('tabs open in the window the run started from (e.g. Incognito), not the focused one', async () => {
+  const { engine, store, calls, tabs } = await freshEngine();
+  const text = Array.from({ length: 8 }, (_, i) => `https://w${i}.com`).join('\n');
+  const analysis = analyze(text); store.analysis = analysis;
+  const r = await engine.handle({ type: 'START', analysisId: analysis.id, settings: { ...FAST }, allowDuplicates: false, windowId: 77 });
+  assert.ok(r.ok);
+  await until(() => statusIs(store, 'done'));
+  assert.equal([...tabs.values()].length, 8);
+  assert.ok([...tabs.values()].every((t) => t.windowId === 77), 'every tab must be in window 77');
+});
+
+test('if the start window is closed the run pauses; nothing opens elsewhere and no entry is lost', async () => {
+  const { engine, store, calls, tabs, closeWindow } = await freshEngine();
+  const analysis = analyze(Array.from({ length: 12 }, (_, i) => `https://w${i}.com`).join('\n')); store.analysis = analysis;
+  await engine.handle({ type: 'START', analysisId: analysis.id, settings: { delayMs: 25, checkWaitMs: 0, batchSize: 50, batchPauseMs: 0 }, windowId: 77 });
+  await until(() => calls.created.length >= 3);
+  closeWindow(77);
+  await until(() => statusIs(store, 'paused'));
+  const opened = calls.created.length;
+  assert.match(run(store).message, /window/i);
+  await sleep(150);
+  assert.equal(calls.created.length, opened);
+  assert.ok([...tabs.values()].every((t) => t.windowId === 77), 'no tab may leak into another window');
+  const s = runStats(run(store));
+  assert.equal(s.created + s.remaining + s.createFailed, 12, 'every entry is still accounted for');
+  assert.equal(s.createFailed, 0, 'the entry that hit the closed window stays queued');
+});
+
+test('CAPTCHA solved → processing resumes by itself, in order, without clicking Resume', async () => {
+  const { engine, store, calls, navigate, tabFor } = await freshEngine();
+  const urls = Array.from({ length: 9 }, (_, i) => `https://a${i}.com/`);
+  await begin(engine, store, urls.join('\n'), { delayMs: 20, checkWaitMs: 0, batchSize: 3, batchPauseMs: 0 });
+  await until(() => calls.created.length >= 4);
+  const t = tabFor(urls[3]);
+  await navigate(engine, t.id, { title: 'Just a moment...', url: urls[3], status: 'complete' });
+  await until(() => statusIs(store, 'waiting_verification'));
+  const frozen = calls.created.length;
+  await sleep(1800);                                                         // challenge still showing → must NOT auto-resume
+  assert.ok(statusIs(store, 'waiting_verification'));
+  assert.equal(calls.created.length, frozen);
+  await navigate(engine, t.id, { title: 'Results', url: urls[3] + 'ok', status: 'complete' });   // user solved it
+  await until(() => statusIs(store, 'done'), 6000);                          // no RESUME message was sent
+  assert.deepEqual(calls.created, urls);                                      // order kept, nothing reopened, nothing skipped
+});
+
+test('closing the verification tab without solving also lets the run continue', async () => {
+  const { engine, store, calls, navigate, tabFor, close } = await freshEngine();
+  await begin(engine, store, Array.from({ length: 6 }, (_, i) => `https://z${i}.com`).join('\n'), { delayMs: 20, checkWaitMs: 0, batchSize: 3, batchPauseMs: 0 });
+  await until(() => calls.created.length >= 2);
+  const t = tabFor('https://z1.com/');
+  await navigate(engine, t.id, { title: 'Just a moment...', url: 'https://z1.com/', status: 'complete' });
+  await until(() => statusIs(store, 'waiting_verification'));
+  await close(engine, t.id);
+  await until(() => statusIs(store, 'done'), 6000);
+  assert.equal(calls.created.length, 6);
+});
+
+test('Reset (factory reset) stops the run and erases ALL extension data', async () => {
+  const { engine, store, calls } = await freshEngine();
+  store.settings = { v: 4, allowDuplicates: true, delayMs: 999 };
+  store.draft = 'some pasted text';
+  await begin(engine, store, Array.from({ length: 30 }, (_, i) => `https://r${i}.com`).join('\n'), { delayMs: 30, checkWaitMs: 0, batchSize: 50, batchPauseMs: 0 });
+  await until(() => calls.created.length >= 3);
+  assert.ok((await engine.handle({ type: 'RESET_ALL' })).ok);
+  assert.deepEqual(Object.keys(store), [], 'storage must be completely empty');
+  const n = calls.created.length;
+  await sleep(200);
+  assert.equal(calls.created.length, n, 'no tab opens after a reset');
+  assert.deepEqual(Object.keys(store), [], 'nothing is written back after the reset');
+  const again = await engine.handle({ type: 'START', analysisId: 'x', settings: FAST });
+  assert.equal(again.ok, false);
+});
+
+test('Clear All (RESET) keeps settings but removes run data', async () => {
+  const { engine, store } = await freshEngine();
+  store.settings = { v: 4, allowDuplicates: true };
+  await begin(engine, store, 'https://a.com');
+  await until(() => statusIs(store, 'done'));
+  await engine.handle({ type: 'RESET' });
+  assert.equal(store.run, undefined); assert.equal(store.runList, undefined);
+  assert.deepEqual(store.settings, { v: 4, allowDuplicates: true });
+});
+
+test('no tab grouping: engine never calls the tab-group API', async () => {
+  const { engine, store, calls } = await freshEngine();
+  await begin(engine, store, 'https://a.com\nhttps://b.com\nhttps://c.com');
+  await until(() => statusIs(store, 'done'));
+  assert.equal(calls.groups.length, 0);
+});
+
 for (const [name, fn] of tests) {
+  if (process.env.ONLY && !name.includes(process.env.ONLY)) continue;
   try { await fn(); passed++; console.log('  ✓', name); }
   catch (e) { failed++; console.log('  ✗', name, '\n     ', e.message); }
 }

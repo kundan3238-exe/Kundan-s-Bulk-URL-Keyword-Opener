@@ -6,18 +6,22 @@ export const GOOGLE_SEARCH = 'https://www.google.com/search';
 
 export const APP_NAME = "Kundan's Bulk URL/Keyword Opener";
 
+export const SETTINGS_VERSION = 4;      // bump to reset saved pacing values to the defaults below
+
 export const DEFAULT_SETTINGS = {
-  delayMs: 250,          // minimum gap between tabs
+  v: SETTINGS_VERSION,
+  delayMs: 100,          // minimum gap between tabs
   checkWaitMs: 300,      // max wait for a new page to load so a CAPTCHA can be spotted before the next tab
-  batchSize: 10,         // tabs per batch (1 = fully sequential)
-  batchPauseMs: 1000,    // longer pause between batches
+  batchSize: 20,         // tabs per batch (1 = fully sequential)
+  batchPauseMs: 600,     // short pause between batches
   allowDuplicates: false,
 };
 
 export const VERIFY_TITLE = 'CAPTCHA / Verification Detected';
 export const VERIFY_MESSAGE =
   'Automation has been paused. Please switch to the verification tab and complete the CAPTCHA manually. ' +
-  'Processing will resume from where it stopped.';
+  'Processing resumes automatically as soon as it is solved.';
+export const AUTO_RESUME_DELAY_MS = 1500;   // the page must stay clear of the check this long before resuming
 
 // Schemes that must never reach chrome.tabs.create.
 export const BLOCKED_SCHEMES = new Set([

@@ -11,6 +11,21 @@ m.chrome.storage.local.set = async (o) => {
   const ch = {}; for (const [k, v] of Object.entries(o)) ch[k] = { newValue: structuredClone(v), oldValue: prev[k] };
   listeners.forEach((f) => f(ch, 'local'));
 };
+// Simulate real pages finishing their load a moment after creation (tests can change window.__loadMs).
+window.__loadMs = 60;
+const rawCreate = m.chrome.tabs.create;
+m.chrome.tabs.create = async (o) => {
+  const t = await rawCreate(o);
+  setTimeout(async () => {
+    const live = m.tabs.get(t.id);
+    if (!live || !window.__engine) return;
+    live.status = 'complete';
+    if (!live.url) live.url = live.pendingUrl;
+    if (!live.title) live.title = 'Loaded';
+    await window.__engine.onTabUpdated(t.id, { status: 'complete' }, structuredClone(live));
+  }, window.__loadMs);
+  return t;
+};
 window.__copied = null;
 Object.defineProperty(navigator, 'clipboard', { value: { writeText: async (t) => { window.__copied = t; } } });
 let engine;

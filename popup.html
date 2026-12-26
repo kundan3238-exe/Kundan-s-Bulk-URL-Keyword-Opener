@@ -22,47 +22,71 @@
     </button>
   </header>
 
-  <p id="dupHint" class="hint dup-hint"></p>
-
   <!-- 1 · Input (fixed height; scrolls inside) -->
   <section class="panel">
     <label for="input" class="sr">URLs and keywords, one per line</label>
     <textarea id="input" spellcheck="false" wrap="soft" autofocus
       placeholder="Paste URLs and keywords here, one per line.&#10;&#10;github.com&#10;https://news.ycombinator.com&#10;dentist in nagpur&#10;root canal treatment nagpur"></textarea>
-    <div class="row between foot">
+    <div class="row foot">
       <span id="inputHint" class="hint">0 entries</span>
-      <div class="row">
+      <div class="tools">
+        <button id="factoryBtn" class="btn small danger" title="Erase all extension data and settings">Reset</button>
         <label class="switch" id="dupSwitch">
-          <input type="checkbox" id="allowDup" role="switch" aria-describedby="dupHint">
+          <input type="checkbox" id="allowDup" role="switch">
           <span class="track" aria-hidden="true"><i></i></span>
           <span class="sw-text">Allow Duplicates</span>
+          <span class="sw-state" id="dupState">OFF</span>
         </label>
+        <button id="clearBtn" class="btn small ghost">Clear All</button>
       </div>
     </div>
-    <button id="openBtn" class="btn primary wide" style="margin-top: 10px;" disabled>Open Unique Entries</button>
   </section>
-  <div id="progressLine" class="progress-line" hidden></div>
-  <div id="statusLine" class="status" style="color: var(--ok)"></div>
 
-  <!-- Detection Stats -->
+  <!-- 2 · Detection statistics -->
   <section class="panel">
+    <h2>Detection</h2>
     <div id="detStats" class="tiles"></div>
   </section>
 
+  <!-- 3 · Main action: always directly below the input + statistics -->
+  <button id="openBtn" class="btn primary wide" disabled>Open Unique Entries</button>
   <p id="notice" class="notice" role="status" hidden></p>
 
-  <details class="settings">
-    <summary>Speed &amp; safety settings</summary>
-    <div class="grid">
-      <label>Delay between tabs (ms)<input id="setDelay" type="number" min="0" max="10000" step="50"></label>
-      <label>Max wait for page check (ms)<input id="setWait" type="number" min="0" max="5000" step="100"></label>
-      <label>Tabs per batch<input id="setBatch" type="number" min="1" max="50" step="1"></label>
-      <label>Pause between batches (s)<input id="setPause" type="number" min="0" max="60" step="1"></label>
+  <!-- 4 · Progress & status -->
+  <section class="panel">
+    <div class="row between">
+      <h2>Progress</h2>
+      <div class="row ctl">
+        <button id="pauseBtn" class="btn small" disabled>Pause</button>
+        <button id="cancelBtn" class="btn small danger" disabled>Cancel</button>
+        <button id="retryBtn" class="btn small" hidden>Retry failed</button>
+      </div>
     </div>
-  </details>
+    <div id="bar" class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><i id="barFill"></i></div>
+    <p id="statusLine" class="status" role="status" hidden></p>
 
+    <div id="verifyCard" class="verify" role="alert" hidden>
+      <strong>CAPTCHA / Verification Detected</strong>
+      <p id="verifyText"></p>
+      <p id="verifyHint" class="verify-hint" hidden></p>
+      <div class="row">
+        <button id="resumeBtn" class="btn primary">Resume Processing</button>
+        <button id="showTabBtn" class="btn">Show verification tab</button>
+      </div>
+    </div>
+    <div id="alertBox" class="alert" role="alert" hidden></div>
 
-
+    <details class="settings">
+      <summary>Speed &amp; safety settings</summary>
+      <div class="grid">
+        <label>Delay between tabs (ms)<input id="setDelay" type="number" min="0" max="10000" step="50"></label>
+        <label>Max wait for page check (ms)<input id="setWait" type="number" min="0" max="5000" step="100"></label>
+        <label>Tabs per batch<input id="setBatch" type="number" min="1" max="50" step="1"></label>
+        <label>Pause between batches (s)<input id="setPause" type="number" min="0" max="60" step="0.1"></label>
+      </div>
+      <p class="hint">After each tab opens, the extension waits briefly for the page to load so a CAPTCHA can be noticed before the next tab. Slower pacing makes checks less likely but cannot rule them out.</p>
+    </details>
+  </section>
 
   <!-- 6 · Report -->
   <section class="panel">

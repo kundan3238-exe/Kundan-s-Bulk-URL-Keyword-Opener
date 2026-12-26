@@ -48,6 +48,12 @@ const tile = (page, panel, label) => page.evaluate((p, l) => {
   const t = [...document.querySelectorAll(`#${p} .tile`)].find((x) => x.querySelector('span').textContent.startsWith(l));
   return t.querySelector('b').textContent;
 }, panel, label);
+const runStat = (page, key) => page.evaluate((k) => {
+  const items = window.__m.store.run?.items || [];
+  const f = { created: (i) => i.tabId != null, loaded: (i) => i.status === 'loaded', createFailed: (i) => i.status === 'create_failed',
+    navFailed: (i) => i.status === 'nav_failed', verification: (i) => i.verifyFlagged, remaining: (i) => i.status === 'pending' || i.status === 'opening' }[k];
+  return String(items.filter(f).length);
+}, key);
 const setNum = (page, id, v) => page.evaluate((i, x) => { const e = document.getElementById(i); e.value = x; e.dispatchEvent(new Event('change', { bubbles: true })); }, id, String(v));
 const rect = (page, sel) => page.$eval(sel, (e) => { const r = e.getBoundingClientRect(); return { x: r.x, y: r.y + scrollY, w: r.width, h: r.height, r: r.right, b: r.bottom + scrollY }; });
 const overflow = (page) => page.evaluate(() => {
@@ -61,7 +67,6 @@ const overflow = (page) => page.evaluate(() => {
 });
 const fastSettings = async (page, extra = {}) => {
   await setNum(page, 'setDelay', 0); await setNum(page, 'setWait', 0); await setNum(page, 'setBatch', 50); await setNum(page, 'setPause', 0);
-  await page.evaluate(() => { const g = document.getElementById('setGroup'); if (g.checked) { g.checked = false; g.dispatchEvent(new Event('change', { bubbles: true })); } });
   for (const [k, v] of Object.entries(extra)) await setNum(page, k, v);
 };
 
@@ -116,7 +121,17 @@ ok('popup stays exactly 560px wide even when measured in a 50px-wide initial vie
 {
   const page = await openPopup();
   const order = await page.evaluate(() => document.getElementById('dupSwitch').nextElementSibling.id);
-  assert.equal(order, 'resetBtn'); ok('Allow Duplicates switch sits immediately before Clear All');
+  assert.equal(order, 'clearBtn');
+  assert.equal(await page.evaluate(() => document.getElementById('dupSwitch').previousElementSibling.id), 'factoryBtn');
+  const sameRow = await page.evaluate(() => {
+    const r = (id) => document.getElementById(id).getBoundingClientRect();
+    const input = document.getElementById('input').closest('.panel');
+    return { inPanel: input.contains(document.getElementById('dupSwitch')) && input.contains(document.getElementById('clearBtn')) && input.contains(document.getElementById('factoryBtn')),
+      sameLine: Math.abs(r('dupSwitch').top + r('dupSwitch').height / 2 - (r('clearBtn').top + r('clearBtn').height / 2)) < 6 && Math.abs(r('factoryBtn').top - r('clearBtn').top) < 8 };
+  });
+  assert.deepEqual(sameRow, { inPanel: true, sameLine: true });
+  assert.equal(await page.evaluate(() => [document.getElementById('analyzeBtn'), document.getElementById('setGroup')].filter(Boolean).length), 0);
+  ok('Reset · Allow Duplicates · Clear All share one row in the input panel; no Analyze button, no tab-group option');
   assert.equal(await page.$eval('#allowDup', (e) => e.checked), false);
   assert.equal(await page.$eval('#dupState', (e) => e.textContent), 'OFF'); ok('switch defaults to OFF');
 
@@ -163,9 +178,12 @@ ok('popup stays exactly 560px wide even when measured in a 50px-wide initial vie
     'https://invalid-x.com/', 'https://www.google.com/', 'https://www.google.com/search?q=dentist+in+nagpur', 'https://github.com/',
     'https://www.google.com/search?q=root+canal+treatment+nagpur',
   ]);
-  assert.equal(await tile(page, 'runStats', 'Tabs created'), '8');
+  assert.equal(await runStat(page, 'created'), '8');
   assert.equal(await page.$eval('#allowDup', (e) => e.disabled), false);
   ok('Allow Duplicates ON opened all 8 valid occurrences in input order; invalid never opened');
+  const wins = await page.evaluate(() => [...window.__m.tabs.values()].map((t) => t.windowId));
+  assert.ok(wins.length === 8 && wins.every((w) => w === 42), `tabs left the popup's window: ${wins}`);
+  ok("every tab opened in the popup's own window (windowId pinned)");
   await page.screenshot({ path: `${SHOTS}/done-on.png`, fullPage: true });
   await page.close();
 }
@@ -207,7 +225,7 @@ ok('popup stays exactly 560px wide even when measured in a 50px-wide initial vie
   await page.waitForFunction(() => !document.getElementById('verifyCard').hidden);
   const card = await page.$eval('#verifyCard', (e) => e.innerText);
   assert.match(card, /CAPTCHA \/ Verification Detected/);
-  assert.match(card, /Automation has been paused\. Please switch to the verification tab and complete the CAPTCHA manually\. Processing will resume from where it stopped\./);
+  assert.match(card, /Automation has been paused\. Please switch to the verification tab and complete the CAPTCHA manually\. Processing resumes automatically as soon as it is solved\./);
   assert.equal(await page.$eval('#resumeBtn', (e) => e.textContent), 'Resume Processing');
   const frozen = await page.evaluate(() => window.__m.calls.created.length); await sleep(300);
   assert.equal(await page.evaluate(() => window.__m.calls.created.length), frozen);
@@ -221,12 +239,11 @@ ok('popup stays exactly 560px wide even when measured in a 50px-wide initial vie
   assert.equal(await page.evaluate(() => window.__m.calls.created.length), frozen); ok('still-blocked tab → manual confirmation required, nothing assumed solved');
 
   await page.evaluate(async () => { const t = window.__m.tabFor('https://c2.com/'); t.title = 'Real page'; t.url = 'https://c2.com/home'; await window.__engine.onTabUpdated(t.id, { title: t.title }, { ...t }); });
-  await page.waitForFunction(() => document.getElementById('verifyCard').hidden === false);     // still waiting (never auto-resumes)
-  await page.click('#resumeBtn');
-  await page.waitForFunction(() => /Finished/.test(document.getElementById('statusLine').textContent));
+  // The challenge is solved: NO click needed. Processing continues by itself.
+  await page.waitForFunction(() => /Finished/.test(document.getElementById('statusLine').textContent), { timeout: 8000 });
   const created = await page.evaluate(() => window.__m.calls.created);
   assert.deepEqual(created, Array.from({ length: 10 }, (_, i) => `https://c${i}.com/`));
-  assert.equal(await tile(page, 'runStats', 'Needed verification'), '1'); ok('manual resume continues from the first pending entry: order kept, nothing reopened or skipped');
+  assert.equal(await runStat(page, 'verification'), '1'); ok('CAPTCHA solved → resumed automatically from the first pending entry: order kept, nothing reopened or skipped');
   await page.close();
 }
 
@@ -238,7 +255,7 @@ ok('popup stays exactly 560px wide even when measured in a 50px-wide initial vie
   await page.evaluate(() => { const real = window.chrome.tabs.create; window.__fail = true; window.chrome.tabs.create = async (o) => { if (window.__fail && o.url.includes('b.com')) throw new Error('Tabs cannot be created right now.'); return real(o); }; });
   await page.click('#openBtn');
   await page.waitForFunction(() => /Finished/.test(document.getElementById('statusLine').textContent));
-  assert.equal(await tile(page, 'runStats', 'Tab creation failed'), '1');
+  assert.equal(await runStat(page, 'createFailed'), '1');
   await page.select('#filter', 'attention'); await sleep(350);
   assert.match(await page.$eval('#detailList', (e) => e.innerText), /Tabs cannot be created/);
   await page.evaluate(() => { window.__fail = false; });
@@ -260,9 +277,9 @@ ok('popup stays exactly 560px wide even when measured in a 50px-wide initial vie
   await p2.waitForFunction((c) => window.__m.calls.created.length > c + 3, {}, c1);
   await p2.click('#cancelBtn');
   await p2.waitForFunction(() => /Cancelled/.test(document.getElementById('statusLine').textContent));
-  assert.ok(Number(await tile(p2, 'runStats', 'Remaining')) > 0); ok('pause / resume / cancel');
+  assert.ok(Number(await runStat(p2, 'remaining')) > 0); ok('pause / resume / cancel');
   await p2.screenshot({ path: `${SHOTS}/cancelled.png`, fullPage: true });
-  await p2.click('#resetBtn'); await sleep(300);
+  await p2.click('#clearBtn'); await sleep(300);
   assert.equal(await p2.$eval('#input', (e) => e.value), ''); assert.equal(await p2.evaluate(() => window.__m.store.run), undefined); ok('Clear All');
   await p2.close();
 }
@@ -289,6 +306,103 @@ ok('popup stays exactly 560px wide even when measured in a 50px-wide initial vie
   assert.ok(worst < 400, `UI stalled for ${worst}ms`);
   console.log(`      (4,000 lines analysed in ${analyseMs} ms; 2,000 tabs processed in ${(total / 1000).toFixed(1)} s; worst UI stall ${worst} ms)`);
   ok('speed: 4,000-line paste analysed quickly; 2,000-tab run keeps the UI responsive');
+  await page.close();
+}
+
+
+/* ═════════ 7. Reset = factory reset ═════════ */
+{
+  const page = await openPopup();
+  await typeInto(page, ['https://a.com', 'kw one', 'kw one'].join('\n'));
+  await fastSettings(page); await setNum(page, 'setDelay', 777);
+  await page.click('#dupSwitch'); await sleep(100);
+  await page.click('#openBtn');
+  await page.waitForFunction(() => /Finished/.test(document.getElementById('statusLine').textContent));
+  assert.ok(Object.keys(await page.evaluate(() => window.__m.store)).length >= 4);
+  await page.click('#factoryBtn');
+  await page.waitForFunction(() => document.getElementById('input').value === '');
+  await sleep(400);
+  const left = await page.evaluate(() => Object.keys(window.__m.store));
+  assert.deepEqual(left, [], `storage not empty after Reset: ${left}`);
+  const ui = await page.evaluate(() => ({
+    dup: document.getElementById('allowDup').checked, delay: document.getElementById('setDelay').value, wait: document.getElementById('setWait').value,
+    batch: document.getElementById('setBatch').value, btn: document.getElementById('openBtn').textContent, dis: document.getElementById('openBtn').disabled,
+    hint: document.getElementById('inputHint').textContent, statusHidden: document.getElementById('statusLine').hidden,
+  }));
+  assert.deepEqual(ui, { dup: false, delay: '100', wait: '300', batch: '20', btn: 'Open Unique Entries', dis: true, hint: '0 entries', statusHidden: true });
+  ok('Reset wipes every stored key and returns the UI and settings to factory defaults');
+  await page.close();
+}
+
+/* ═════════ 8. Old saved settings are replaced by the new faster defaults ═════════ */
+{
+  const page = await openPopup({ seed: { settings: { delayMs: 300, checkWaitMs: 800, batchSize: 10, batchPauseMs: 1500, group: true, allowDuplicates: true } } });
+  const v = await page.evaluate(() => ({ d: setDelay.value, w: setWait.value, b: setBatch.value, p: setPause.value, dup: allowDup.checked }));
+  assert.deepEqual(v, { d: '100', w: '300', b: '20', p: '0.6', dup: true });
+  ok('slow pacing saved by an older version is replaced by the new defaults (duplicate preference kept)');
+  await page.close();
+}
+
+/* ═════════ 9. No Analyze button needed: typing then clicking Open immediately is safe; speed at default pacing ═════════ */
+{
+  const page = await openPopup();
+  await page.evaluate(() => { const t = document.getElementById('input'); t.value = 'https://q1.com\nq two\nQ TWO\nhttps://q3.com'; t.dispatchEvent(new Event('input', { bubbles: true })); });
+  await sleep(60);                                                  // one frame so the button reflects the typed text, still well inside the 120 ms debounce
+  await page.click('#openBtn');                                      // no waiting for the analysis
+  await page.waitForFunction(() => /Finished/.test(document.getElementById('statusLine').textContent));
+  assert.equal(await page.evaluate(() => window.__m.calls.created.length), 3);
+  ok('Open right after typing analyses first, then opens exactly the 3 unique entries');
+  await page.close();
+
+  const p2 = await openPopup();
+  await typeInto(p2, Array.from({ length: 40 }, (_, i) => `https://speed${i}.com`).join('\n'));
+  const t0 = Date.now();
+  await p2.click('#openBtn');
+  await p2.waitForFunction(() => /Finished/.test(document.getElementById('statusLine').textContent), { timeout: 30000 });
+  const secs = (Date.now() - t0) / 1000;
+  assert.equal(await p2.evaluate(() => window.__m.calls.created.length), 40);
+  assert.ok(secs < 9, `40 tabs took ${secs}s at default pacing`);
+  console.log(`      (40 tabs at DEFAULT pacing, pages loading in ~60 ms: ${secs.toFixed(1)} s = ${(40 / secs).toFixed(1)} tabs/s)`);
+  ok('default pacing is fast');
+  await p2.close();
+}
+
+/* ═════════ 10. Simplified progress area, no hint line, invisible scrollbars ═════════ */
+{
+  const page = await openPopup();
+  const idle = await page.evaluate(() => ({
+    tiles: document.querySelectorAll('#runStats, #dupHint').length,
+    statusHidden: document.getElementById('statusLine').hidden,
+    text: document.body.innerText,
+    progressKids: [...document.querySelector('#bar').closest('.panel').children].filter((c) => !c.hidden && getComputedStyle(c).display !== 'none').map((c) => c.id || c.tagName.toLowerCase() + '.' + c.className),
+  }));
+  assert.equal(idle.tiles, 0);
+  assert.ok(idle.statusHidden);
+  for (const gone of ['Duplicates are skipped and recorded in the report', 'Paste URLs and keywords to begin', 'Tabs created', 'Pages loaded', 'Tab creation failed', 'Navigation failed', 'Needed verification', 'Remaining'])
+    assert.ok(!idle.text.includes(gone), `"${gone}" is still on screen`);
+  ok('hint line, idle status text and the six counters are gone');
+
+  await typeInto(page, Array.from({ length: 60 }, (_, i) => `https://scroll${i}.com/${'x'.repeat(80)}`).join('\n'));
+  const sb = await page.evaluate(() => {
+    const out = {};
+    for (const id of ['input', 'detailList']) {
+      const e = document.getElementById(id);
+      out[id] = { scrolls: e.scrollHeight > e.clientHeight, gutter: e.offsetWidth - e.clientWidth - (parseFloat(getComputedStyle(e).borderLeftWidth) + parseFloat(getComputedStyle(e).borderRightWidth)), css: getComputedStyle(e).scrollbarWidth };
+    }
+    out.page = { gutter: window.innerWidth - document.documentElement.clientWidth };
+    return out;
+  });
+  assert.ok(sb.input.scrolls && sb.detailList.scrolls, 'long content must still scroll');
+  for (const id of ['input', 'detailList']) assert.equal(sb[id].gutter, 0, `${id} shows a scrollbar gutter`);
+  assert.equal(sb.page.gutter, 0);
+  assert.equal(sb.input.css, 'none');
+  await page.$eval('#detailList', (e) => { e.scrollTop = 200; });
+  assert.ok(await page.$eval('#detailList', (e) => e.scrollTop) > 0);
+  ok('all scrollbars are invisible (no gutter) while content still scrolls');
+
+  await page.click('#openBtn');
+  await page.waitForFunction(() => !document.getElementById('statusLine').hidden);
+  await page.screenshot({ path: `${SHOTS}/ui-running.png`, fullPage: true });
   await page.close();
 }
 

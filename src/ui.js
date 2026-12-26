@@ -3,11 +3,14 @@ import { runStats, isActive } from './stats.js';
 
 export const DET_TILES = [
   ['input', 'Total entries', ''],
-  ['uniqueUrls', 'Total URLs', 'url'],
-  ['uniqueKeywords', 'Total Keywords', 'kw'],
-  ['duplicateUrls', 'Duplicates', 'dup'],
+  ['uniqueUrls', 'Unique URLs', 'url'],
+  ['uniqueKeywords', 'Unique keywords', 'kw'],
+  ['uniqueValid', 'Unique valid entries', ''],
+  ['duplicateUrls', 'Duplicate URLs', 'dup'],
+  ['duplicateKeywords', 'Duplicate keywords', 'dup'],
+  ['invalid', 'Invalid URLs', 'inv'],
+  ['toOpen', 'Will open', 'strong'],
 ];
-
 export function el(tag, cls, text) {
   const n = document.createElement(tag);
   if (cls) n.className = cls;
@@ -31,11 +34,8 @@ export function buildTiles(container, defs) {
 /** Touches the DOM only when a value really changed. */
 export function setTiles(refs, values) {
   for (const k of Object.keys(refs)) {
-    const v = Number(values?.[k] ?? 0);
-    const text = String(v);
-    if (refs[k].num.textContent !== text) refs[k].num.textContent = text;
-    // Always keep tile visible
-    refs[k].num.parentElement.style.display = '';
+    const v = String(values?.[k] ?? 0);
+    if (refs[k].num.textContent !== v) refs[k].num.textContent = v;
   }
 }
 export function setLabel(refs, key, text) {
